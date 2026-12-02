@@ -94,13 +94,13 @@ export const Vehicle3DViewer: React.FC<Vehicle3DViewerProps> = ({
             </button>
           </div>
         </div>
-        <div className="w-full h-56 sm:h-64 rounded-lg bg-[#EFEFED] flex items-center justify-center p-4">
+        <div className="w-full py-2 flex items-center justify-center">
           <VehiclePhoto
             src={fallbackImageUrl}
             modelName={modelName}
             category={category}
             size="lg"
-            className="max-h-56 w-auto"
+            className="w-full"
           />
         </div>
       </div>

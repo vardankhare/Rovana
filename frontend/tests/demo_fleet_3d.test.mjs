@@ -51,7 +51,13 @@ function compileFleetModules() {
   const req = createRequire(import.meta.url);
   const Module = req("node:module");
   const originalResolve = Module._resolveFilename;
+  const reactPath = req.resolve("react");
+  const reactJsxPath = req.resolve("react/jsx-runtime");
+  const lucidePath = req.resolve("lucide-react");
   Module._resolveFilename = function (request, parent, isMain, options) {
+    if (request === "react") return reactPath;
+    if (request === "react/jsx-runtime") return reactJsxPath;
+    if (request === "lucide-react") return lucidePath;
     if (request.startsWith("@/")) {
       const mapped = path.join(TEMP_OUT_DIR, "src", request.slice(2));
       return originalResolve.call(this, mapped, parent, isMain, options);
@@ -62,6 +68,7 @@ function compileFleetModules() {
   try {
     return {
       apiMod: req(path.join(TEMP_OUT_DIR, "src", "services", "api.js")),
+      vehiclePhotoMod: req(path.join(TEMP_OUT_DIR, "src", "components", "VehiclePhoto.js")),
     };
   } finally {
     Module._resolveFilename = originalResolve;
@@ -158,4 +165,21 @@ test("api.getDemoDrivers queries /demo-journey/drivers with search and filters",
   assert.ok(urls[0].includes("search=Tigor"));
   assert.ok(urls[0].includes("availability=available"));
   assert.ok(urls[0].includes("category=Sedan"));
+});
+
+test("Real-life 2D vehicle photos exist for all six fleet models and VehiclePhoto maps them accurately", () => {
+  const { getCarImageUrl } = loaded.vehiclePhotoMod;
+  const expected = [
+    ["Maruti Suzuki Dzire ZXi", "/cars/dzire.jpg"],
+    ["Tata Tigor EV XZ+", "/cars/tigor_ev.jpg"],
+    ["Maruti Suzuki Ertiga ZXi+", "/cars/ertiga.jpg"],
+    ["Hyundai Aura SX", "/cars/aura.jpg"],
+    ["Maruti Suzuki WagonR VXi", "/cars/wagonr.jpg"],
+    ["Hyundai i20 Asta", "/cars/i20.jpg"],
+  ];
+  for (const [modelName, relPath] of expected) {
+    assert.equal(getCarImageUrl(modelName), relPath);
+    const fullPath = path.join(FRONTEND_ROOT, "public", relPath.replace(/^\//, ""));
+    assert.ok(fs.existsSync(fullPath), `Missing real car photo: ${fullPath}`);
+  }
 });

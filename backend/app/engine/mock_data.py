@@ -26,7 +26,7 @@ FICTIONAL_DRIVERS = [
         "total_trips": 980,
         "avatar": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=250",
         "car_model": "Hyundai Aura (Silver)",
-        "car_image": "/cars/aura.png",
+        "car_image": "/cars/aura.jpg",
         "cab_category": "Sedan",
         "license_plate": "MH-01-HA-9104 [DEMO]",
         "fuel_type": "Clean Petrol",

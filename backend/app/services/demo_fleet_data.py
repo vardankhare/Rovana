@@ -230,7 +230,7 @@ DEMO_FLEET_PROFILES: List[Dict[str, Any]] = [
             "seating_capacity": 4,
             "available_passenger_seats": 3,
             "luggage_capacity": 3,
-            "image_url": "/cars/aura.png",
+            "image_url": "/cars/aura.jpg",
             "model_3d_url": "/models/rovana-showcase-car.glb",
             "external_3d_embed": {
                 "provider": "Sketchfab",
@@ -352,7 +352,7 @@ DEMO_FLEET_PROFILES: List[Dict[str, Any]] = [
             "seating_capacity": 4,
             "available_passenger_seats": 0,
             "luggage_capacity": 2,
-            "image_url": "/cars/aura.png",
+            "image_url": "/cars/i20.jpg",
             "model_3d_url": "/models/rovana-showcase-car.glb",
             "external_3d_embed": {
                 "provider": "Sketchfab",
