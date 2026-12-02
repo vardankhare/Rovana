@@ -1,0 +1,211 @@
+name: Rovana Deployment Verification Pipeline
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+      - "day6/*"
+  pull_request:
+    branches:
+      - main
+      - master
+      - "day6/*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rovana-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-and-frontend-checks:
+    name: Backend & Frontend Unit/Build Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install backend dependencies
+        run: python -m pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Verify Alembic single head
+        working-directory: backend
+        run: alembic -c alembic.ini heads
+
+      - name: Run full backend test suite
+        working-directory: backend
+        run: python -m unittest test_app.py -v
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Run frontend unit/SSR tests, typecheck, lint & production build
+        working-directory: frontend
+        run: |
+          node --test tests/*.test.mjs
+          npx tsc --noEmit
+          npm run lint
+          npm run build
+
+  postgres-migration-and-concurrency:
+    name: PostgreSQL 16 Migrations & Concurrency Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: rovana_ci_test
+          POSTGRES_USER: rovana_ci
+          POSTGRES_PASSWORD: ci_only_ephemeral_pg_password_7c
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U rovana_ci -d rovana_ci_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+
+      - name: Install backend + PostgreSQL driver
+        run: python -m pip install --no-cache-dir -r backend/requirements.txt "psycopg[binary]>=3.2,<4.0"
+
+      - name: Run PostgreSQL Alembic migrations & multi-connection concurrency tests
+        env:
+          ROVANA_CI_POSTGRES_URL: postgresql+psycopg://rovana_ci:ci_only_ephemeral_pg_password_7c@127.0.0.1:5432/rovana_ci_test
+          DATABASE_URL: postgresql+psycopg://rovana_ci:ci_only_ephemeral_pg_password_7c@127.0.0.1:5432/rovana_ci_test
+          ENVIRONMENT: development
+          JWT_SECRET_KEY: ci_ephemeral_jwt_secret_for_postgres_tests_only_1234567890abcdef
+        run: |
+          alembic -c backend/alembic.ini upgrade head
+          python -m unittest backend.test_phase7c_postgres_ci -v
+
+  docker-compose-nginx-stack:
+    name: Docker Build, Nginx Proxy & Postgres Stack Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [backend-and-frontend-checks, postgres-migration-and-concurrency]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14 for CI orchestrator
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+
+      - name: Install host CI test dependencies
+        run: python -m pip install --no-cache-dir -r backend/requirements.txt "psycopg[binary]>=3.2,<4.0"
+
+      - name: Generate ephemeral test-only .env.ci and CI loopback compose override
+        run: |
+          cat <<'EOF' > "${{ runner.temp }}/rovana.env.ci"
+          ENVIRONMENT=production
+          JWT_SECRET_KEY=ci_test_only_64_char_secret_key_never_use_in_production_12345678
+          ACCESS_TOKEN_EXPIRE_MINUTES=120
+          CORS_ORIGINS=http://localhost,http://127.0.0.1
+          NEXT_PUBLIC_API_URL=http://localhost/api/v1
+          ADMIN_EMAILS=ci_admin@example.test
+          SMTP_HOST=smtp.ci.invalid
+          SMTP_PORT=2525
+          SMTP_USER=ci-mailer@ci.example.test
+          SMTP_PASSWORD=ci_ephemeral_smtp_password_not_real
+          SMTP_FROM=ci-mailer@ci.example.test
+          ALLOW_RUNTIME_SMTP_CONFIG=false
+          ALLOW_DEV_CONSOLE_OTP=false
+          EXPOSE_API_DOCS=false
+          ENABLE_HTTPS=false
+          ENABLE_HSTS=false
+          INSTALL_POSTGRES_DRIVER=true
+          POSTGRES_DB=rovana_ci_stack
+          POSTGRES_USER=rovana_ci
+          POSTGRES_PASSWORD=ci_stack_pg_password_7c
+          DATABASE_URL=postgresql+psycopg://rovana_ci:ci_stack_pg_password_7c@postgres:5432/rovana_ci_stack
+          EOF
+
+          cat <<'EOF' > "${{ runner.temp }}/compose.ci.override.yml"
+          services:
+            postgres:
+              ports:
+                - "127.0.0.1:55432:5432"
+          EOF
+
+      - name: Build Docker images without publishing
+        run: |
+          docker compose -f docker-compose.yml -f "${{ runner.temp }}/compose.ci.override.yml" --project-name "rovana_ci_${{ github.run_id }}" --env-file "${{ runner.temp }}/rovana.env.ci" --profile postgres build
+
+      - name: Start isolated PostgreSQL service & execute Alembic migrations
+        run: |
+          PROJECT="rovana_ci_${{ github.run_id }}"
+          ENV_FILE="${{ runner.temp }}/rovana.env.ci"
+          OVERRIDE="${{ runner.temp }}/compose.ci.override.yml"
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" --profile postgres up -d postgres
+          for i in $(seq 1 20); do
+            if docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" exec -T postgres pg_isready -U rovana_ci -d rovana_ci_stack; then
+              break
+            fi
+            sleep 2
+          done
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" run --rm --no-deps backend alembic -c backend/alembic.ini upgrade head
+
+      - name: Start backend, frontend & Nginx reverse proxy and validate nginx -t
+        run: |
+          PROJECT="rovana_ci_${{ github.run_id }}"
+          ENV_FILE="${{ runner.temp }}/rovana.env.ci"
+          OVERRIDE="${{ runner.temp }}/compose.ci.override.yml"
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" --profile postgres up -d --wait
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" exec -T proxy nginx -t
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" ps
+
+      - name: Run full Nginx + WebSocket + Postgres integration & pg_dump/pg_restore check
+        env:
+          ROVANA_CI_BASE_URL: http://127.0.0.1
+          ROVANA_CI_POSTGRES_URL: postgresql+psycopg://rovana_ci:ci_stack_pg_password_7c@127.0.0.1:55432/rovana_ci_stack
+          JWT_SECRET_KEY: ci_test_only_64_char_secret_key_never_use_in_production_12345678
+          ROVANA_CI_COMPOSE_PROJECT: rovana_ci_${{ github.run_id }}
+          ROVANA_CI_ENV_FILE: ${{ runner.temp }}/rovana.env.ci
+        run: |
+          PROJECT="rovana_ci_${{ github.run_id }}"
+          ENV_FILE="${{ runner.temp }}/rovana.env.ci"
+          OVERRIDE="${{ runner.temp }}/compose.ci.override.yml"
+          python scripts/ci/validate_compose_stack.py
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" exec -T postgres pg_dump -U rovana_ci -d rovana_ci_stack --format=custom --no-owner --no-privileges -f /tmp/ci_bak.dump
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" exec -T postgres createdb -U rovana_ci rovana_ci_restore_check
+          docker compose -f docker-compose.yml -f "$OVERRIDE" --project-name "$PROJECT" --env-file "$ENV_FILE" exec -T postgres pg_restore -U rovana_ci -d rovana_ci_restore_check --exit-on-error --no-owner --no-privileges /tmp/ci_bak.dump
+
+      - name: Teardown disposable CI Compose stack (isolated runner only)
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f "${{ runner.temp }}/compose.ci.override.yml" --project-name "rovana_ci_${{ github.run_id }}" --env-file "${{ runner.temp }}/rovana.env.ci" --profile postgres down -v --remove-orphans || true
+          rm -f "${{ runner.temp }}/rovana.env.ci" "${{ runner.temp }}/compose.ci.override.yml"

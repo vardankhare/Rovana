@@ -1,0 +1,159 @@
+# Rovana Mobility — Isolated Reverse-Proxy & Container Compose Stack (Preparation Only)
+# Usage example (only after populating an explicit deploy env file with real non-placeholder secrets):
+#   docker compose --env-file .env.deploy up --build -d
+
+services:
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ENABLE_HTTPS: ${ENABLE_HTTPS:-false}
+      SERVER_NAME: ${SERVER_NAME:-_}
+      TLS_CERT_PATH: ${TLS_CERT_PATH:-/etc/nginx/certs/fullchain.pem}
+      TLS_KEY_PATH: ${TLS_KEY_PATH:-/etc/nginx/certs/privkey.pem}
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/rovana-http.conf:ro
+      - ./deploy/nginx/nginx.https.conf.template:/etc/nginx/rovana-https.conf.template:ro
+      - ./deploy/nginx/start_nginx.sh:/etc/nginx/start_nginx.sh:ro
+      - ${TLS_CERTS_DIR:-./deploy/nginx/certs}:/etc/nginx/certs:ro
+    command: ["sh", "/etc/nginx/start_nginx.sh"]
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost/api/v1}
+        ENABLE_HTTPS: ${ENABLE_HTTPS:-false}
+        ENABLE_HSTS: ${ENABLE_HSTS:-false}
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost/api/v1}
+      ENABLE_HTTPS: ${ENABLE_HTTPS:-false}
+      ENABLE_HSTS: ${ENABLE_HSTS:-false}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        INSTALL_POSTGRES_DRIVER: ${INSTALL_POSTGRES_DRIVER:-false}
+    restart: unless-stopped
+    expose:
+      - "8000"
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set (>= 32 chars)}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-10080}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS must define explicit frontend origin(s)}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:?ADMIN_EMAILS must be set}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////data/rovana.db}
+      ALLOW_RUNTIME_SMTP_CONFIG: ${ALLOW_RUNTIME_SMTP_CONFIG:-false}
+      ALLOW_DEV_CONSOLE_OTP: ${ALLOW_DEV_CONSOLE_OTP:-false}
+      ALLOW_DEV_BROWSER_OTP: ${ALLOW_DEV_BROWSER_OTP:-false}
+      EXPOSE_API_DOCS: ${EXPOSE_API_DOCS:-false}
+      ENABLE_HTTPS: ${ENABLE_HTTPS:-false}
+      ENABLE_HSTS: ${ENABLE_HSTS:-false}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-true}
+      SMTP_SSL: ${SMTP_SSL:-false}
+      SMS_ENABLED: ${SMS_ENABLED:-true}
+      SMS_PROVIDER: ${SMS_PROVIDER:-msg91}
+      SMS_HTTP_TIMEOUT_SECONDS: ${SMS_HTTP_TIMEOUT_SECONDS:-10}
+      MSG91_AUTH_KEY: ${MSG91_AUTH_KEY:-}
+      MSG91_TEMPLATE_ID: ${MSG91_TEMPLATE_ID:-}
+      MSG91_SENDER_ID: ${MSG91_SENDER_ID:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      TWILIO_MESSAGING_SERVICE_SID: ${TWILIO_MESSAGING_SERVICE_SID:-}
+    volumes:
+      - rovana_sqlite_data:/data
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Optional future PostgreSQL profile (never enabled by default; never publishes 5432 publicly)
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    expose:
+      - "5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rovana}
+      POSTGRES_USER: ${POSTGRES_USER:-rovana_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set when using postgres profile}
+    volumes:
+      - rovana_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rovana_app} -d ${POSTGRES_DB:-rovana}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  rovana_sqlite_data:
+  rovana_postgres_data:

@@ -1,0 +1,13 @@
+# Rovana Mobility Backend — Tested & Pinned Python Dependencies (Python 3.14.0)
+# Generated during Day 6 Phase 1 baseline setup.
+
+fastapi==0.128.4
+uvicorn==0.40.0
+websockets==16.0
+SQLAlchemy==2.0.51
+alembic==1.20.1
+pydantic==2.12.5
+python-dotenv==1.2.2
+
+# TestClient HTTP transport required by backend/test_app.py
+httpx==0.28.1
